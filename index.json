@@ -3,14 +3,14 @@
     {
       "manifest": {
         "plugin_id": "community.mediux",
-        "version": "0.1.21",
+        "version": "0.1.22",
         "silo_api_version": "v1",
         "presentation": {
           "display_name": "Mediux Artwork",
           "summary": "Artwork from Mediux for TMDB and TVDB identified media.",
           "description_markdown": "Community Mediux artwork provider. It supplies remote Mediux URLs; Silo controls local or S3 artwork caching.",
-          "setup_markdown": "Configure a Mediux API token, then put **Mediux Artwork** first for artwork. Other metadata providers can fill text and IDs; TMDB and TVDB IDs bootstrap Mediux lookup.",
-          "homepage_url": "https://mediux.pro",
+          "setup_markdown": "Public Mediux artwork needs no account or API token. Put **Mediux Artwork** first for artwork. Other metadata providers can fill text and IDs; TMDB and TVDB IDs bootstrap Mediux lookup.",
+          "homepage_url": "https://mediux.io",
           "publisher_name": "Pukabyte",
           "source_url": "https://github.com/Pukabyte/silo-plugin-mediux",
           "support_url": "https://github.com/Pukabyte/silo-plugin-mediux/issues",
@@ -75,20 +75,20 @@
           {
             "key": "settings",
             "title": "Mediux settings",
-            "required": true,
-            "json_schema": "{\"type\":\"object\",\"required\":[\"api_token\"],\"properties\":{\"api_token\":{\"type\":\"string\",\"minLength\":1}}}",
+            "required": false,
+            "json_schema": "{\"type\":\"object\",\"properties\":{\"api_token\":{\"type\":\"string\"}}}",
             "admin_form": {
               "fields": [
                 {
                   "key": "api_token",
-                  "label": "Mediux API token",
+                  "label": "Legacy Mediux API token (unused)",
                   "control": 3,
                   "secret": true,
-                  "required": true
+                  "required": false
                 }
               ]
             },
-            "description": "Configure your API token here. Use Mediux artwork settings in the plugin menu or admin sidebar for creator priorities and artwork preferences."
+            "description": "Public Mediux artwork no longer needs a token. Existing saved tokens stay private and are not sent. Use Mediux artwork settings for creator priorities and artwork preferences."
           },
           {
             "key": "collection_connection",
@@ -253,19 +253,19 @@
         ]
       },
       "repo_url": "https://github.com/Pukabyte/silo-plugin-mediux",
-      "checksums_url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.21/checksums.txt",
+      "checksums_url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.22/checksums.txt",
       "binaries": {
         "linux/amd64": {
-          "url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.21/plugin-linux-amd64",
-          "checksum": "ce61178203f9cf28c2339f55c5e3da89f51e9723130b7cdbdb2978eae60edc16"
+          "url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.22/plugin-linux-amd64",
+          "checksum": "f335d5c5d21ba23d35fe009d90552c66959954b556b280acbef4e5a8b79480f7"
         },
         "linux/arm64": {
-          "url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.21/plugin-linux-arm64",
-          "checksum": "facd3079a341ed44db48aa3953d87a72efc6f0d5007a81d9d9ce56321037df66"
+          "url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.22/plugin-linux-arm64",
+          "checksum": "d418918067584de7c96f99db2881edf1356472a2d02c3b103d41fef0af01f306"
         },
         "darwin/arm64": {
-          "url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.21/plugin-darwin-arm64",
-          "checksum": "81d8b09222816aa42893b129869418eda5196d338996212c5c29f24a9126c498"
+          "url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.22/plugin-darwin-arm64",
+          "checksum": "3edcd5b478bb30cbe707013802846afd5b082aa25252c98911b456255a9a31b0"
         }
       }
     }
