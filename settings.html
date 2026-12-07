@@ -169,6 +169,7 @@
         const response = await fetch(creatorsURL + "?q=" + encodeURIComponent(query), { credentials:"same-origin", signal:controller.signal, headers:{"Accept":"application/json"} });
         if (!response.ok) throw new Error("lookup");
         const payload = await response.json(); showResults(Array.isArray(payload) ? payload : (payload.items || []));
+        if (payload.partial === true) setStatus("Some Mediux creators are temporarily unavailable. You can still add an exact username.", "");
       } catch (error) { if (error.name !== "AbortError") setStatus("Could not search Mediux creators. Try again.", "error"); }
     }
     function setSelect(id, value, allowed, fallback) { byId(id).value = allowed.has(value) ? value : fallback; }
@@ -189,7 +190,7 @@
       setSelect("season-consistency", data.season_consistency, allowedModes, "MostComplete"); setSelect("titlecard-consistency", data.titlecard_consistency, allowedModes, "MostComplete");
       setSelect("missing-artwork", data.missing_artwork, allowedMissing, "Fallback"); byId("image-selection").value = data.image_selection === "All" ? "All" : "BestOnly"; byId("quality").value = data.quality === "original" ? "original" : "optimized";
       const hours = Number(data.cache_hours); byId("cache-hours").value = Number.isInteger(hours) && hours >= 0 && hours <= 168 ? String(hours) : "24";
-      const token = byId("token-state"); token.textContent = data.token_configured === true ? "A Mediux API token is already configured. It is kept private and is not shown here." : "A Mediux API token must be configured in the Silo plugin settings before artwork can load."; token.className = "token " + (data.token_configured === true ? "ok" : "");
+      const token = byId("token-state"); token.textContent = "Public Mediux artwork loads without an account or API token."; token.className = "token ok";
     }
     async function fetchConfig() {
       setStatus("Loading settings…");

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -37,7 +36,7 @@ func TestManifestLoads(t *testing.T) {
 func TestResolverNeverLeaksToken(t *testing.T) {
 	p := "mediux://295df690-c7c9-42f5-8496-0d2088c521f1?v=20261009120000&quality=original"
 	got := resolve(p, "card")
-	if got != "https://images.mediux.io/assets/295df690-c7c9-42f5-8496-0d2088c521f1?v=20261009120000" || strings.Contains(got, "token") {
+	if got != "https://img.mediux.io/assets/jpg/295df690-c7c9-42f5-8496-0d2088c521f1.jpg" || strings.Contains(got, "token") {
 		t.Fatalf("resolve = %q", got)
 	}
 	if resolve("https://evil.example/x", "") != "" {
@@ -72,58 +71,52 @@ func TestRankingExclusionAndGapFill(t *testing.T) {
 	}
 }
 
-func TestSeriesFetchCachedAndGraphQLErrorsFail(t *testing.T) {
+func TestSeriesFetchCachesRESTResponsesAndRejectsAPIError(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.Header.Get("Authorization") != "Bearer safe" {
-			t.Error("missing bearer")
+		if r.Header.Get("Authorization") != "" {
+			t.Error("REST request sent a token")
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":{"shows_by_id":{"show_sets":[{"id":"x","popularity_global":3,"user_created":{"username":"one"},"show_poster":[{"id":"poster","modified_on":"2023-12-14T12:45:51.000Z"}],"show_backdrop":[],"season_posters":[{"id":"s0","modified_on":"2023-12-14T12:45:30.000Z","season":{"season_number":0}}],"titlecards":[{"id":"e","modified_on":"2023-12-16T12:54:02.000Z","episode":{"episode_number":2,"season_id":{"season_number":0}}}],"files":[]}]}}}`))
+		switch r.URL.Path {
+		case "/shows/12/sets":
+			_, _ = w.Write([]byte(`{"data":[{"id":1,"title":"Main","creator":{"username":"one"}}]}`))
+		case "/shows/12/assets":
+			_, _ = w.Write([]byte(`{"data":{"posters":[]}}`))
+		case "/show-set/1":
+			_, _ = w.Write([]byte(`{"data":{"id":1,"creator":{"username":"one"},"show":{"id":12,"seasons":[]}}}`))
+		default:
+			t.Errorf("unexpected REST route %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}))
 	defer srv.Close()
 	p := newProvider()
 	p.endpoint = srv.URL
 	p.client = &http.Client{Timeout: time.Second}
-	p.configure(map[string]any{"api_token": "safe", "cache_hours": 24})
+	p.configure(map[string]any{"cache_hours": 24})
 	if _, err := p.get(context.Background(), "series", "12"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.get(context.Background(), "series", "12"); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 1 {
+	if calls.Load() != 3 {
 		t.Fatalf("calls=%d", calls.Load())
 	}
-	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{"errors":[{"message":"bad"}]}`)) }))
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":null,"error":{"code":"route.invalid"}}`))
+	}))
 	defer bad.Close()
 	p.endpoint = bad.URL
-	p.configure(map[string]any{"api_token": "safe"})
+	p.configure(map[string]any{})
 	if _, err := p.get(context.Background(), "series", "13"); err == nil {
-		t.Fatal("GraphQL errors accepted")
-	}
-}
-
-func TestParseLiveShapeArraysAndModifiedVersion(t *testing.T) {
-	raw := json.RawMessage(`{"shows_by_id":{"id":"1399","show_sets":[{"id":"493","popularity_global":19,"user_created":{"username":"Aloha_Alona"},"show_poster":[{"id":"295df690-c7c9-42f5-8496-0d2088c521f1","modified_on":"2023-12-14T12:45:51.000Z","language":{"display_name":"English"}}],"show_backdrop":[{"id":"ec1c004a-ed29-4406-9d69-c8cfe277e0cc","modified_on":"2023-12-14T12:51:22.000Z"}],"season_posters":[{"id":"1c3ba710-ec6e-4aaf-8c4c-57923070d2e9","modified_on":"2023-12-14T12:45:30.000Z","season":{"season_number":1}}],"titlecards":[{"id":"01dd338d-230c-44de-82db-770c69b97609","modified_on":"2023-12-16T12:54:02.000Z","episode":{"episode_number":6,"season_id":{"season_number":4}}}],"files":[]}]}}`)
-	b, err := parseBundle(raw, "series", "1399")
-	if err != nil || len(b.Sets) != 1 || len(b.Sets[0].Art) != 4 {
-		t.Fatalf("parse: %#v %v", b, err)
-	}
-	if got := canonical(b.Sets[0].Art[0], "optimized"); !strings.Contains(got, "v=20231214124551") {
-		t.Fatalf("version = %s", got)
-	}
-	if b.Sets[0].Art[0].Language != "en" {
-		t.Fatalf("language=%q", b.Sets[0].Art[0].Language)
-	}
-	if b.Sets[0].Art[0].SetID != "493" {
-		t.Fatalf("set ID=%q", b.Sets[0].Art[0].SetID)
+		t.Fatal("REST error envelope accepted")
 	}
 }
 
 func TestNormalizeLanguage(t *testing.T) {
-	for input, want := range map[string]string{"English": "en", "Brazilian Portuguese": "pt-br", "pt-BR": "pt-br", "zh-CN": "zh-cn", "zh-tw": "zh-tw", "unknown": ""} {
+	for input, want := range map[string]string{"English": "en", "Brazilian Portuguese": "pt-br", "pt-BR": "pt-br", "zh-CN": "zh-cn", "zh-tw": "zh-tw", "Textless": "", "xx": "", "unknown": ""} {
 		if got := normalizeLanguage(input); got != want {
 			t.Fatalf("%s=%s", input, got)
 		}
@@ -417,15 +410,13 @@ func TestConfigureInvalidatesCache(t *testing.T) {
 	}
 }
 
-func TestConfigureRequiresToken(t *testing.T) {
-	s := &server{p: newProvider()}
-	value, _ := structpb.NewStruct(map[string]any{"quality": "optimized"})
-	if _, err := s.Configure(context.Background(), &pluginv1.ConfigureRequest{Config: []*pluginv1.ConfigEntry{{Key: "settings", Value: value}}}); err == nil {
-		t.Fatal("missing token accepted")
-	}
-	value, _ = structpb.NewStruct(map[string]any{"api_token": " "})
-	if _, err := s.Configure(context.Background(), &pluginv1.ConfigureRequest{Config: []*pluginv1.ConfigEntry{{Key: "settings", Value: value}}}); err == nil {
-		t.Fatal("blank token accepted")
+func TestConfigurePublicArtworkNeedsNoToken(t *testing.T) {
+	for _, config := range []map[string]any{{"quality": "optimized"}, {"api_token": " "}, {}} {
+		s := &server{p: newProvider()}
+		value, _ := structpb.NewStruct(config)
+		if _, err := s.Configure(context.Background(), &pluginv1.ConfigureRequest{Config: []*pluginv1.ConfigEntry{{Key: "settings", Value: value}}}); err != nil {
+			t.Fatalf("public config rejected: %v", err)
+		}
 	}
 }
 
@@ -447,27 +438,32 @@ func TestCacheBoundAndNegativeTTL(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		var q struct {
-			Variables map[string]string `json:"variables"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&q)
-		id := q.Variables["tmdb_id"]
-		if id == "err" {
-			_, _ = w.Write([]byte(`{"errors":[{"message":"no"}]}`))
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		if len(parts) != 3 || parts[0] != "shows" {
+			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		if id == "empty" {
-			_, _ = w.Write([]byte(`{"data":{"shows_by_id":{"id":"empty","show_sets":[]}}}`))
+		id := parts[1]
+		if id == "131" {
+			_, _ = w.Write([]byte(`{"data":null,"error":{"code":"route.invalid"}}`))
 			return
 		}
-		_, _ = w.Write([]byte(fmt.Sprintf(`{"data":{"shows_by_id":{"id":%q,"show_sets":[]}}}`, id)))
+		if parts[2] == "assets" {
+			_, _ = w.Write([]byte(`{"data":{"posters":[],"backdrops":[],"logos":[]}}`))
+			return
+		}
+		if parts[2] == "sets" {
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		} else {
+			_, _ = w.Write([]byte(`{"data":{"posters":[]}}`))
+		}
 	}))
 	defer srv.Close()
 	p := newProvider()
 	p.endpoint = srv.URL
 	p.client = &http.Client{Timeout: time.Second}
-	p.configure(map[string]any{"api_token": "safe", "cache_hours": 24})
-	for i := 0; i < 129; i++ {
+	p.configure(map[string]any{"cache_hours": 24})
+	for i := 1; i <= 129; i++ {
 		if _, err := p.get(context.Background(), "series", fmt.Sprint(i)); err != nil {
 			t.Fatal(err)
 		}
@@ -476,35 +472,35 @@ func TestCacheBoundAndNegativeTTL(t *testing.T) {
 		t.Fatalf("cache entries=%d", len(p.cache))
 	}
 	before := calls.Load()
-	if _, err := p.get(context.Background(), "series", "empty"); err != nil {
+	if _, err := p.get(context.Background(), "series", "130"); err != nil {
 		t.Fatal(err)
 	}
 	p.mu.Lock()
-	entry := p.cache[fmt.Sprintf("%d:series:empty", p.generation)]
+	entry := p.cache[fmt.Sprintf("%d:series:130", p.generation)]
 	p.mu.Unlock()
 	if until := time.Until(entry.until); until <= 0 || until > 5*time.Minute+time.Second {
 		t.Fatalf("negative TTL=%s", until)
 	}
-	if _, err := p.get(context.Background(), "series", "empty"); err != nil {
+	if _, err := p.get(context.Background(), "series", "130"); err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != before+1 {
+	if calls.Load() != before+2 {
 		t.Fatalf("negative cache missed calls=%d", calls.Load()-before)
 	}
-	if _, err := p.get(context.Background(), "series", "err"); err == nil {
+	if _, err := p.get(context.Background(), "series", "131"); err == nil {
 		t.Fatal("error accepted")
 	}
-	if _, err := p.get(context.Background(), "series", "err"); err == nil {
+	if _, err := p.get(context.Background(), "series", "131"); err == nil {
 		t.Fatal("error accepted")
 	}
-	if calls.Load() != before+3 {
+	if calls.Load() != before+4 {
 		t.Fatal("error was cached")
 	}
-	p.configure(map[string]any{"api_token": "safe", "cache_hours": 0})
+	p.configure(map[string]any{"cache_hours": 0})
 	n := calls.Load()
-	_, _ = p.get(context.Background(), "series", "zero")
-	_, _ = p.get(context.Background(), "series", "zero")
-	if calls.Load() != n+2 {
+	_, _ = p.get(context.Background(), "series", "132")
+	_, _ = p.get(context.Background(), "series", "132")
+	if calls.Load() != n+4 {
 		t.Fatal("cache_hours=0 cached")
 	}
 }
@@ -512,28 +508,50 @@ func TestCacheBoundAndNegativeTTL(t *testing.T) {
 func TestReloadDoesNotJoinOldFlight(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
-		if n == 1 {
+		if n == 1 && r.URL.Path == "/shows/1/sets" {
 			close(started)
 			<-release
 		}
-		var q struct {
-			Variables map[string]string `json:"variables"`
+		if strings.HasSuffix(r.URL.Path, "/assets") {
+			_, _ = w.Write([]byte(`{"data":{"posters":[],"backdrops":[],"logos":[]}}`))
+			return
 		}
-		_ = json.NewDecoder(r.Body).Decode(&q)
-		_, _ = w.Write([]byte(fmt.Sprintf(`{"data":{"shows_by_id":{"id":%q,"show_sets":[]}}}`, q.Variables["tmdb_id"])))
+		if strings.HasSuffix(r.URL.Path, "/sets") {
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		} else {
+			_, _ = w.Write([]byte(`{"data":{"posters":[]}}`))
+		}
 	}))
 	defer srv.Close()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
 	p := newProvider()
 	p.endpoint = srv.URL
 	p.client = &http.Client{Timeout: time.Second}
-	p.configure(map[string]any{"api_token": "old", "cache_hours": 24})
+	p.configure(map[string]any{"cache_hours": 24})
 	done := make(chan error, 1)
 	go func() { _, err := p.get(context.Background(), "series", "1"); done <- err }()
-	<-started
-	p.configure(map[string]any{"api_token": "new", "cache_hours": 24})
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("old request never started")
+	}
+	p.configure(map[string]any{"cache_hours": 24})
 	if _, err := p.get(context.Background(), "series", "1"); err != nil {
 		t.Fatal(err)
 	}
@@ -541,7 +559,7 @@ func TestReloadDoesNotJoinOldFlight(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if calls.Load() != 2 {
+	if calls.Load() != 4 {
 		t.Fatalf("reload joined old flight: %d", calls.Load())
 	}
 	p.mu.Lock()

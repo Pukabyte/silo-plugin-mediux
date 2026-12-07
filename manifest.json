@@ -1,14 +1,14 @@
 {
   "plugin_id": "community.mediux",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "checksum": "__CHECKSUM__",
   "silo_api_version": "v1",
   "presentation": {
     "display_name": "Mediux Artwork",
     "summary": "Artwork from Mediux for TMDB and TVDB identified media.",
     "description_markdown": "Community Mediux artwork provider. It supplies remote Mediux URLs; Silo controls local or S3 artwork caching.",
-    "setup_markdown": "Configure a Mediux API token, then put **Mediux Artwork** first for artwork. Other metadata providers can fill text and IDs; TMDB and TVDB IDs bootstrap Mediux lookup.",
-    "homepage_url": "https://mediux.pro",
+    "setup_markdown": "Public Mediux artwork needs no account or API token. Put **Mediux Artwork** first for artwork. Other metadata providers can fill text and IDs; TMDB and TVDB IDs bootstrap Mediux lookup.",
+    "homepage_url": "https://mediux.io",
     "publisher_name": "Pukabyte",
     "source_url": "https://github.com/Pukabyte/silo-plugin-mediux",
     "support_url": "https://github.com/Pukabyte/silo-plugin-mediux/issues",
@@ -73,20 +73,20 @@
     {
       "key": "settings",
       "title": "Mediux settings",
-      "required": true,
-      "json_schema": "{\"type\":\"object\",\"required\":[\"api_token\"],\"properties\":{\"api_token\":{\"type\":\"string\",\"minLength\":1}}}",
+      "required": false,
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"api_token\":{\"type\":\"string\"}}}",
       "admin_form": {
         "fields": [
           {
             "key": "api_token",
-            "label": "Mediux API token",
+            "label": "Legacy Mediux API token (unused)",
             "control": 3,
             "secret": true,
-            "required": true
+            "required": false
           }
         ]
       },
-      "description": "Configure your API token here. Use Mediux artwork settings in the plugin menu or admin sidebar for creator priorities and artwork preferences."
+      "description": "Public Mediux artwork no longer needs a token. Existing saved tokens stay private and are not sent. Use Mediux artwork settings for creator priorities and artwork preferences."
     },
     {
       "key": "collection_connection",

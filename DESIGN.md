@@ -4,7 +4,7 @@
 
 The plugin uses the tagged Silo SDK v0.24.0 and exposes `metadata_provider.v1`, `image_resolver.v1`, and administrator-only `http_routes.v1` capabilities. Silo's native runtime supplies the authenticated user role and persists configuration through its host broker.
 
-TMDB IDs identify Mediux movies and shows. TVDB-only identities are mapped through Mediux's `movies` or `shows` GraphQL filter, then normal lookup bootstraps a `mediux` identity such as `series:82452`. External IDs are declared through `lookup_provider_ids`; `lookup_images: true` enables upstream Silo to call `GetImages` by those same keys for item and season galleries and item artwork refreshes (Silo PR #3145, commit `1556ddb`). Automatic season posters still come from `GetSeasons` using the Mediux identity. Artwork enrichment does not fabricate textual titles or episode names.
+TMDB IDs identify Mediux movies and shows. TVDB-only identities are mapped through `/movies/tvdb/{id}` or `/shows/tvdb/{id}`, accepting only a validated redirect to the same API host, then normal lookup bootstraps a `mediux` identity such as `series:82452`. External IDs are declared through `lookup_provider_ids`; `lookup_images: true` enables upstream Silo to call `GetImages` by those same keys for item and season galleries and item artwork refreshes (Silo PR #3145, commit `1556ddb`). Automatic season posters still come from `GetSeasons` using the Mediux identity. Artwork enrichment does not fabricate textual titles or episode names.
 
 The optional `silo-image-request-purpose: gallery` header enables complete native picker results independently of automatic best-image selection. Upstream Silo does not send this custom header; without it, `GetImages` follows the configured selection policy, including automatic refreshes. The plugin-owned Artwork Manager provides complete galleries without this host extension. The lookup capability does not suppress refresh calls.
 
@@ -12,46 +12,19 @@ The executable is a plugin runtime, not a standalone HTTP server or library scan
 
 ## Mediux API
 
-Metadata requests use `https://images.mediux.io/graphql` with an `Authorization: Bearer` header. Asset URLs use `https://images.mediux.io/assets/`. Creator search queries public `contributors` usernames with an `icontains` filter and a bounded result count. No configurable endpoint or token-bearing image URL is accepted.
+Metadata uses anonymous GET requests to `https://api.mediux.io`. Movie and show sets are assembled from set summaries, entity assets and typed set-detail trees. Creator and collection searches read cached public directory chunks. Artwork uses `https://img.mediux.io/assets/jpg/<id>.jpg` or `/assets/original/<id>.<extension>`. Public reads never send stored legacy tokens. Endpoints remain fixed; public URLs contain no credentials.
 
-The API contract was tested with authenticated requests and isolated native SDK calls. Mediux's GraphQL schema is a dependency that may change. This plugin does not claim an official provider compatibility guarantee or depend on the Mediux container's private routes.
+The public REST contract is documented at https://docs.mediux.io/api/. Typed show-set trees supply season posters and episode title cards; movie asset groups also include movie-specific images from collection sets. Requested title and set identities are checked before artwork is emitted.
 
-Movie requests retrieve standalone sets and movie-specific collection posters
-and backdrops in one GraphQL call. Collection assets retain their set, creator,
-popularity, language and modification version, then share the existing selection
-and cache paths. Assets must identify the requested movie; collection covers and
-other movies' artwork are excluded.
+The administrator-only `GET /collection-artwork?q=...` route searches the cached public collection index and returns collection-owned posters and backdrops. Movie-specific images remain excluded. Search input, response bytes, directory chunks and returned candidates are bounded. The collection manager applies explicit choices through Silo's own authenticated image APIs; public Mediux access needs no credential.
 
-The administrator-only `GET /collection-artwork?q=...` route separately searches
-Mediux movie collections and returns their own posters and backdrops. It uses
-the saved credential, the same fixed GraphQL/asset hosts, concurrency limit and
-creator preferences. Search input, response bytes, collections, sets, assets
-and returned candidates are bounded. Movie-specific images are excluded.
-Results include only stable, credential-free HTTPS image URLs for selection
-and preview. Collection artwork uses its existing remote HTTPS viewer; movie
-plugin references are not advertised as collection assignment values.
-The plugin-owned collection manager assigns selected HTTP(S) URLs through
-Silo's existing `poster_url` and `backdrop_url` API fields. No Silo source
-changes are needed. This does not change automatic movie artwork.
+API responses are bounded, requests have cancellation/timeouts, and concurrency is limited to four upstream requests. Redirects are rejected except for validated same-origin TVDB lookup receipts. The metadata cache holds at most 128 bundles, coalesces duplicate in-flight requests, expires empty results sooner, and uses configuration generations so older requests cannot repopulate a new configuration's cache. Configuration changes invalidate the cache. Public directories are cached for one hour and concurrent refreshes are coalesced. Failed directory reads return errors. A creator bucket explicitly returning 404 is treated as missing upstream data: available results carry a partial flag, the settings page explains it, and that partial cache expires within one minute.
 
-The authenticated schema verified for this release exposes franchise
-collections, not genre/category sets. An empty genre search is not evidence
-that the Mediux website has no matching artwork. Website-only packs are not
-scraped or silently substituted; external public image URLs can be selected
-through Silo's remote artwork field instead.
-
-API responses are bounded, requests have cancellation/timeouts, redirects are rejected, and concurrency is limited. The metadata cache holds at most 128 bundles, coalesces duplicate in-flight requests, expires empty results sooner, and uses configuration generations so older requests cannot repopulate a new configuration's cache. Configuration changes invalidate the cache. Cache bounds count entries, not decoded bytes; large titles can consume substantial memory.
-
-GraphQL failures include the operation, upstream message, optional error code
-and field path in the returned RPC error. Only these fields are read; arbitrary
-extensions and upstream stacks are omitted. Diagnostics redact the configured
-token (including URL-encoded forms) and bearer credentials before limiting each
-detail to 512 characters and reporting at most three errors. Control characters
-are flattened so upstream content cannot inject additional log lines.
+REST failures report bounded local diagnostics and HTTP status without copying arbitrary upstream response bodies. Legacy saved credentials never enter public requests, URLs or errors.
 
 ## Artwork references
 
-Canonical references have the form `mediux://<asset-id>?v=<modified-version>&quality=jpg`. The resolver validates asset UUIDs and restricts delivery to the fixed Mediux asset host. Single and batch resolver RPCs share the same behavior. Quality determines optimized or original delivery; logos retain original transparency. No metadata API token is exposed in references, HTML, creator results, or settings responses. Metadata ingestion assumes Mediux asset IDs are valid; malformed upstream IDs can produce unusable references, which the resolver rejects. Missing or invalid modification timestamps use the stable `v=0` fallback.
+Canonical references have the form `mediux://<asset-id>?v=<modified-version>&quality=jpg&ext=<source-extension>`. The resolver validates asset UUIDs and restricts delivery to the fixed Mediux asset host. Single and batch resolver RPCs share the same behavior. Quality determines optimized or original delivery; logos retain original transparency. Legacy optimized references resolve directly to the new JPG rendition; legacy original references look up and cache their source extension through the public asset metadata API. No metadata API token is exposed in references, HTML, creator results, or settings responses. Metadata ingestion assumes Mediux asset IDs are valid; malformed upstream IDs can produce unusable references, which the resolver rejects. Missing or invalid modification timestamps use the stable `v=0` fallback.
 
 Sampled valid assets were publicly retrievable using browser and Silo downloader clients. Some generic clients or inaccessible IDs can receive HTTP 403. If Mediux starts requiring authentication for valid assets, credential-free direct resolution will need a new provider-owned delivery mechanism. The current code does not offer a credential relay.
 
@@ -61,7 +34,7 @@ Silo decides whether to resolve references directly or download/cache image vari
 
 Creator matching is case-insensitive. Exclusions and prioritized-only filtering apply before artwork candidates are ranked. Automatic series-poster selection follows language tiers; backdrops/logos prefer that series set. Season posters and title cards independently compute their selected set once per response.
 
-Sets are ranked by Mediux `popularity_global`, a rank among all Mediux sets, not a score: 1 is the best set. Unlike `popularity`, which ranks a set only among the sets of one title, the global rank puts movie, collection and show sets on one scale, so a creator's movie set and collection set compare correctly. Within the same creator rank, sets sort by ascending rank, and unranked sets (0 or null) sort after every ranked set. This matches the ordering in Mediux's own AURA client.
+The retired API exposed `popularity_global`; the public REST API does not. Migrated sets are unranked, so creator priority, coverage, language and stable set ID determine selection. Download counts are not treated as a substitute for global rank. Saved per-title set preferences continue to take precedence.
 
 `CreatorPriority` ranks creator order before unique scope coverage. `MostComplete` prefers complete candidates, then creator order; incomplete candidates rank by creator order before coverage. Duplicate artwork does not improve a set's coverage. Language, popularity and set ID break coverage ties. Title-card variants preserve creator priority, then prefer the requested language, English, neutral artwork, and other languages; UUID order does not override that language preference. Gap handling returns another eligible set's artwork or no Mediux replacement.
 
@@ -69,7 +42,7 @@ Completeness is measured against the union of artwork scopes returned by Mediux.
 
 ## Private settings
 
-The secret token remains in the native `settings` entry. Public artwork preferences persist through `runtime.Host().SetGlobalConfigEntry` in a separate encrypted `artwork_preferences` entry. Configure merges these preferences over legacy values without overwriting the token. Preferences apply immediately and survive a plugin restart.
+Any legacy token remains private in the native `settings` entry and is no longer required or sent for public reads. Public artwork preferences persist through `runtime.Host().SetGlobalConfigEntry` in a separate encrypted `artwork_preferences` entry. Configure merges these preferences over legacy values without overwriting the token. Preferences apply immediately and survive a plugin restart.
 
 Routes require the Silo-supplied administrator role. JSON preference writes require a cryptographically random per-process CSRF token, use a strict field allowlist and payload limit, validate choices/creator lists, and serialize saves. A persistence failure leaves active preferences unchanged. The plugin never returns an API token; the page exposes only whether one is configured.
 

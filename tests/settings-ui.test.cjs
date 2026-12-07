@@ -79,7 +79,7 @@ async function normalFlow(browser) {
   const { page, writes, configReads, context } = test;
   try {
     await page.waitForFunction(() => document.getElementById("status").textContent === "");
-    ensure(await page.locator("#token-state").textContent().then((text) => text.includes("already configured")), "configured-token note missing");
+    ensure(await page.locator("#token-state").textContent().then((text) => text.includes("without an account or API token")), "public-artwork authentication note missing");
     await page.locator("#creator-search").fill("wi");
     await page.waitForTimeout(425);
     await page.getByRole("button", { name: "Add WillTong93" }).click();

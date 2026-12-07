@@ -399,21 +399,18 @@ func nativeImageType(kind string) string {
 }
 
 func fixedMediuxHTTPS(source, asset string) bool {
+	if !assetID.MatchString(asset) {
+		return false
+	}
 	u, err := url.Parse(source)
-	if err != nil || u.Scheme != "https" || u.Host != "images.mediux.io" || u.User != nil || u.Fragment != "" || !assetID.MatchString(asset) || u.EscapedPath() != "/assets/"+asset {
+	if err != nil || u.Scheme != "https" || u.Host != "img.mediux.io" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.EscapedPath() != u.Path {
 		return false
 	}
-	query := u.Query()
-	for key, values := range query {
-		if (key != "key" && key != "v") || len(values) != 1 {
-			return false
-		}
+	if u.Path == "/assets/jpg/"+asset+".jpg" {
+		return true
 	}
-	if key := query.Get("key"); key != "" && key != "jpg" {
-		return false
-	}
-	v := query.Get("v")
-	return len(v) > 0 && len(v) <= 14 && numericID(v)
+	prefix := "/assets/original/" + asset + "."
+	return strings.HasPrefix(u.Path, prefix) && validImageExtension(strings.TrimPrefix(u.Path, prefix))
 }
 
 func (s *server) setApplyKey() ([]byte, error) {

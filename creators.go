@@ -1,76 +1,117 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 )
-
-const creatorQuery = `query($query:String!){contributors(limit:51,sort:["username"],filter:{username:{_icontains:$query}}){username}}`
 
 type creatorOption struct {
 	Value string `json:"value"`
 	Label string `json:"label"`
 }
 
+type restUserManifest struct {
+	Path string `json:"path"`
+}
+type restUser struct {
+	incomplete bool
+	ID         string `json:"id"`
+	Username   string `json:"username"`
+}
+
+var creatorDirectory publicDirectoryCache[restUser]
+
 type creatorResults struct {
+	Partial bool            `json:"partial,omitempty"`
 	Items   []creatorOption `json:"items"`
 	HasMore bool            `json:"has_more"`
 }
 
 func (p *provider) creators(ctx context.Context, query string) (creatorResults, error) {
 	out := creatorResults{Items: []creatorOption{}}
-	cfg := p.snapshot()
-	if strings.TrimSpace(cfg.Token) == "" {
-		return out, errors.New("Mediux API token is not configured")
-	}
-	body, _ := json.Marshal(map[string]any{"query": creatorQuery, "variables": map[string]string{"query": query}})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(body))
+	needle := strings.ToLower(strings.TrimSpace(query))
+	rows, err := creatorDirectory.load(ctx, p.endpoint, func() ([]restUser, error) {
+		var manifest []restUserManifest
+		if err := p.restRequest(ctx, "/users", &manifest); err != nil {
+			return nil, fmt.Errorf("Mediux creator lookup unavailable: %w", err)
+		}
+		if len(manifest) == 0 || len(manifest) > 256 {
+			return nil, errors.New("invalid Mediux creator directory")
+		}
+		paths := make([]string, 0, len(manifest))
+		for _, entry := range manifest {
+			if !strings.HasPrefix(entry.Path, "/users/chunks/") || strings.ContainsAny(entry.Path, "?#") {
+				return nil, errors.New("invalid Mediux creator directory")
+			}
+			paths = append(paths, entry.Path)
+		}
+		pages := make([][]restUser, len(paths))
+		errorsByPage := make([]error, len(paths))
+		jobs := make(chan int)
+		var workers sync.WaitGroup
+		for n := 0; n < 4; n++ {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				for index := range jobs {
+					errorsByPage[index] = p.restRequest(ctx, paths[index], &pages[index])
+				}
+			}()
+		}
+		for index := range paths {
+			jobs <- index
+		}
+		close(jobs)
+		workers.Wait()
+		rows := []restUser{}
+		for index, page := range pages {
+			if errorsByPage[index] != nil {
+				var status restStatusError
+				if errors.As(errorsByPage[index], &status) && status.status == http.StatusNotFound {
+					// Public manifests can briefly reference a deleted bucket.
+					// Keep usable creators while reporting the missing portion.
+					rows = append(rows, restUser{incomplete: true})
+					continue
+				}
+				return nil, fmt.Errorf("Mediux creator directory %s: %w", paths[index], errorsByPage[index])
+			}
+			rows = append(rows, page...)
+			if len(rows) > 100000 {
+				return nil, errors.New("invalid Mediux creator directory")
+			}
+		}
+		return rows, nil
+	})
 	if err != nil {
 		return out, err
 	}
-	req.Header.Set("Authorization", "Bearer "+cfg.Token)
-	req.Header.Set("Content-Type", "application/json")
-	select {
-	case p.sem <- struct{}{}:
-	case <-ctx.Done():
-		return out, ctx.Err()
+	for _, row := range rows {
+		if row.incomplete {
+			out.Partial = true
+			break
+		}
 	}
-	defer func() { <-p.sem }()
-	res, err := p.client.Do(req)
-	if err != nil {
-		return out, errors.New("Mediux creator lookup unavailable")
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return out, errors.New("Mediux creator lookup unavailable")
-	}
-	raw, err := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
-	if err != nil || len(raw) > 64<<10 {
-		return out, errors.New("Invalid Mediux creator response")
-	}
-	var data struct {
-		Data struct {
-			Contributors []struct {
-				Username string `json:"username"`
-			} `json:"contributors"`
-		} `json:"data"`
-		Errors []json.RawMessage `json:"errors"`
-	}
-	if err := json.Unmarshal(raw, &data); err != nil || len(data.Errors) > 0 {
-		return out, errors.New("Invalid Mediux creator response")
+	if out.Partial {
+		creatorDirectory.Lock()
+		retryAt := time.Now().Add(time.Minute)
+		if creatorDirectory.endpoint == p.endpoint && creatorDirectory.until.After(retryAt) {
+			creatorDirectory.until = retryAt
+		}
+		creatorDirectory.Unlock()
 	}
 	seen := map[string]bool{}
-	for _, c := range data.Data.Contributors {
+	for _, c := range rows {
 		name := strings.TrimSpace(c.Username)
 		key := strings.ToLower(name)
-		if name == "" || len(name) > 128 || strings.ContainsAny(name, ",\r\n") || seen[key] {
+		if name == "" || !strings.Contains(key, needle) || len(name) > 128 || strings.ContainsAny(name, ",\r\n") || seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -134,7 +175,7 @@ func (s *server) Handle(ctx context.Context, r *pluginv1.HandleHTTPRequest) (*pl
 	}
 	out, err := s.p.creators(ctx, query)
 	if err != nil {
-		return respond(502, map[string]string{"error": "Creator lookup failed. Check the saved Mediux token or try again."})
+		return respond(502, map[string]string{"error": "Creator lookup failed. Check Mediux availability or try again."})
 	}
 	return respond(200, out)
 }

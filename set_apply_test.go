@@ -63,7 +63,7 @@ func TestSetApplyPlanIsReadOnlyAndMapsNativeChildren(t *testing.T) {
 	}
 	targets := []string{}
 	for _, operation := range plan.Operations {
-		if operation.Token == "" || !strings.HasPrefix(operation.URL, "https://images.mediux.io/assets/") {
+		if operation.Token == "" || !strings.HasPrefix(operation.URL, "https://img.mediux.io/assets/jpg/") {
 			t.Fatalf("unsafe operation: %#v", operation)
 		}
 		targets = append(targets, operation.TargetID)
@@ -244,7 +244,7 @@ func TestSetApplyReturnsNativePublicationResult(t *testing.T) {
 	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		var payload map[string]string
-		if json.NewDecoder(r.Body).Decode(&payload) != nil || payload["provider_id"] != "mediux" || payload["type"] != "poster" || !strings.HasPrefix(payload["original_url"], "https://images.mediux.io/assets/") {
+		if json.NewDecoder(r.Body).Decode(&payload) != nil || payload["provider_id"] != "mediux" || payload["type"] != "poster" || !strings.HasPrefix(payload["original_url"], "https://img.mediux.io/assets/jpg/") {
 			t.Errorf("bad native payload: %#v", payload)
 		}
 		_, _ = w.Write([]byte(`{"revision":"rev-7","image_url":"https://silo/image.jpg","stored_path":"/images/image.jpg"}`))

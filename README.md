@@ -1,6 +1,6 @@
 # Mediux Artwork for Silo
 
-Movie and series posters, backdrops, logos, season posters, and episode title cards from [Mediux](https://mediux.pro). Connects directly to Mediux; no separate container is needed.
+Movie and series posters, backdrops, logos, season posters, and episode title cards from [Mediux](https://mediux.io). Connects directly to Mediux; no separate container is needed.
 
 ## Install
 
@@ -18,13 +18,13 @@ Available for Linux amd64, Linux arm64, and macOS arm64. Linux amd64 is runtime-
 
 ## Setup
 
-1. Save your **Mediux API token** in the plugin's settings.
+1. Public Mediux artwork needs no account or API token.
 2. Add **Mediux Artwork** to the movie, series, season, and episode provider lists you use. Put it first when you want Mediux artwork. Keep your other metadata providers for title information and TMDB/TVDB IDs.
 3. Open **Mediux artwork settings** from the plugin menu or administrator sidebar.
 4. Choose your creators and artwork preferences, then save.
 5. Refresh an item to apply your choices. Saving settings does not replace existing artwork.
 
-Artwork preference changes save immediately without restarting Silo or entering your saved token again.
+Artwork preference changes save immediately without restarting Silo.
 
 ## Collection covers
 
@@ -79,7 +79,7 @@ For missing artwork, choose whether to fall back to another Mediux set or leave 
 - **Optimized JPEG** uses smaller images. **Original** preserves source quality. Logos retain transparency.
 - **Cache hours** controls how long Mediux lookup results are reused. Default: 24 hours. Set 0 to disable this cache.
 
-Silo controls artwork storage and image caching. Your API token stays on the server and is never included in image URLs. Episode title cards are supplied during metadata refresh; manual image-picker availability depends on your Silo version.
+Silo controls artwork storage and image caching. Public artwork uses anonymous REST requests; saved legacy tokens stay private and are not sent. Episode title cards are supplied during metadata refresh; manual image-picker availability depends on your Silo version.
 
 ## Support
 

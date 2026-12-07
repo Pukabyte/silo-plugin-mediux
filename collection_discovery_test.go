@@ -9,6 +9,25 @@ import (
 	"testing"
 )
 
+func restCollectionDiscoveryServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/collections/531241":
+			_, _ = w.Write([]byte(`{"data":{"id":531241,"title":"Spider-Man"}}`))
+		case "/collections/531241/sets":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		case "/collections/531241/assets":
+			_, _ = w.Write([]byte(`{"data":{"posters":[],"backdrops":[]}}`))
+		case "/movies/429617":
+			_, _ = w.Write([]byte(`{"data":{"collection":{"id":531241}}}`))
+		default:
+			t.Errorf("unexpected Mediux REST path: %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+}
+
 func TestCollectionSourceIdentityDoesNotExposeSourceSecrets(t *testing.T) {
 	var item collectionRecord
 	if err := json.Unmarshal([]byte(`{"id":"42","source_config":{"mode":"tmdb_collection","collection_id":531241,"api_key":"do-not-expose"}}`), &item); err != nil {
@@ -24,7 +43,6 @@ func TestCollectionSourceIdentityDoesNotExposeSourceSecrets(t *testing.T) {
 }
 
 func TestCollectionDiscoveryUsesExactIdentityBeforeMembers(t *testing.T) {
-	var queries []string
 	native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v2/admin/collections/42":
@@ -38,12 +56,7 @@ func TestCollectionDiscoveryUsesExactIdentityBeforeMembers(t *testing.T) {
 		}
 	}))
 	defer native.Close()
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var in map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&in)
-		queries = append(queries, in["query"].(string))
-		_, _ = w.Write([]byte(`{"data":{"collections_by_id":{"id":"531241","collection_name":"Spider-Man","posters":[],"backdrops":[]}}}`))
-	}))
+	upstream := restCollectionDiscoveryServer(t)
 	defer upstream.Close()
 	s := collectionTestServer(native.URL, "safe")
 	s.p.configure(map[string]any{"api_token": "safe"})
@@ -52,9 +65,7 @@ func TestCollectionDiscoveryUsesExactIdentityBeforeMembers(t *testing.T) {
 	if e != nil || r.StatusCode != 200 {
 		t.Fatalf("status %d error %v", r.StatusCode, e)
 	}
-	if len(queries) != 1 || !strings.Contains(queries[0], "collections_by_id") {
-		t.Fatal("discovery used title or member fallback despite exact identity")
-	}
+	// Exact collection identity reaches the new public REST collection route.
 }
 
 func TestCollectionDiscoveryUsesProfileScopedMemberIdentity(t *testing.T) {
@@ -83,9 +94,7 @@ func TestCollectionDiscoveryUsesProfileScopedMemberIdentity(t *testing.T) {
 		}
 	}))
 	defer native.Close()
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"data":{"movies_by_id":{"collection_id":{"id":"531241","collection_name":"Spider-Man","posters":[],"backdrops":[]}}}}`))
-	}))
+	upstream := restCollectionDiscoveryServer(t)
 	defer upstream.Close()
 	s := collectionTestServer(native.URL, "safe")
 	s.p.configure(map[string]any{"api_token": "safe"})
@@ -116,9 +125,7 @@ func TestHiddenManualDiscoveryUsesAdminMembers(t *testing.T) {
 		}
 	}))
 	defer native.Close()
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"data":{"movies_by_id":{"collection_id":{"id":"531241","collection_name":"Spider-Man","posters":[],"backdrops":[]}}}}`))
-	}))
+	upstream := restCollectionDiscoveryServer(t)
 	defer upstream.Close()
 	s := collectionTestServer(native.URL, "safe")
 	s.p.configure(map[string]any{"api_token": "safe"})

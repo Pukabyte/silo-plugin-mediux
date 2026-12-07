@@ -1,4 +1,4 @@
-// Native runtime smoke check. Uses a dummy token and makes no Mediux requests.
+// Native runtime smoke check. Uses no token and makes no Mediux requests.
 package main
 
 import (
@@ -54,7 +54,7 @@ func check(binary, version string) error {
 	if manifest.GetManifest().GetChecksum() != hex.EncodeToString(digest[:]) {
 		return fmt.Errorf("runtime checksum mismatch")
 	}
-	config, err := structpb.NewStruct(map[string]any{"api_token": "local-smoke-only", "season_consistency": "CreatorPriority"})
+	config, err := structpb.NewStruct(map[string]any{"season_consistency": "CreatorPriority"})
 	if err != nil {
 		return err
 	}
@@ -66,7 +66,7 @@ func check(binary, version string) error {
 		return fmt.Errorf("administrator preference route failed")
 	}
 	var preferences map[string]any
-	if json.Unmarshal(response.GetBody(), &preferences) != nil || preferences["token_configured"] != true || preferences["season_consistency"] != "CreatorPriority" {
+	if json.Unmarshal(response.GetBody(), &preferences) != nil || preferences["token_configured"] != false || preferences["season_consistency"] != "CreatorPriority" {
 		return fmt.Errorf("configured preferences unavailable")
 	}
 	if _, exposed := preferences["api_token"]; exposed || strings.Contains(string(response.GetBody()), "local-smoke-only") {
@@ -76,8 +76,8 @@ func check(binary, version string) error {
 	if err != nil || response.GetStatusCode() != 403 {
 		return fmt.Errorf("anonymous preference access allowed")
 	}
-	image, err := typed.ImageResolver().ResolveImageURL(ctx, &pluginv1.ResolveImageURLRequest{Path: "mediux://295df690-c7c9-42f5-8496-0d2088c521f1?v=20261009120000&quality=original"})
-	if err != nil || image.GetUrl() != "https://images.mediux.io/assets/295df690-c7c9-42f5-8496-0d2088c521f1?v=20261009120000" {
+	image, err := typed.ImageResolver().ResolveImageURL(ctx, &pluginv1.ResolveImageURLRequest{Path: "mediux://295df690-c7c9-42f5-8496-0d2088c521f1?v=20261009120000&quality=jpg"})
+	if err != nil || image.GetUrl() != "https://img.mediux.io/assets/jpg/295df690-c7c9-42f5-8496-0d2088c521f1.jpg" {
 		return fmt.Errorf("native image resolution failed")
 	}
 	return nil

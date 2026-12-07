@@ -1,15 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,8 +26,7 @@ import (
 
 var version string
 
-const graphQLEndpoint = "https://images.mediux.io/graphql"
-const imageHost = "https://images.mediux.io/assets/"
+const mediuxAPIEndpoint = "https://api.mediux.io"
 const imageRequestPurposeHeader = "silo-image-request-purpose"
 
 var assetID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
@@ -79,6 +75,7 @@ type artwork struct {
 	Modified                 time.Time
 	Rank                     int
 	Language                 string
+	Extension                string
 }
 type set struct {
 	ID, Creator string
@@ -92,14 +89,15 @@ type cacheEntry struct {
 	until time.Time
 }
 type provider struct {
-	mu         sync.Mutex
-	cfg        settings
-	cache      map[string]cacheEntry
-	flight     map[string]*call
-	generation uint64
-	endpoint   string
-	client     *http.Client
-	sem        chan struct{}
+	mu              sync.Mutex
+	cfg             settings
+	cache           map[string]cacheEntry
+	flight          map[string]*call
+	generation      uint64
+	endpoint        string
+	client          *http.Client
+	sem             chan struct{}
+	imageExtensions map[string]cachedImageExtension
 }
 type call struct {
 	done chan struct{}
@@ -108,7 +106,7 @@ type call struct {
 }
 
 func newProvider() *provider {
-	return &provider{cfg: settings{Selection: "BestOnly", Quality: "optimized", CacheHours: 24, SeasonConsistency: "MostComplete", TitlecardConsistency: "MostComplete", MissingArtwork: "Fallback"}, cache: map[string]cacheEntry{}, flight: map[string]*call{}, sem: make(chan struct{}, 4), endpoint: graphQLEndpoint, client: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &provider{cfg: settings{Selection: "BestOnly", Quality: "optimized", CacheHours: 24, SeasonConsistency: "MostComplete", TitlecardConsistency: "MostComplete", MissingArtwork: "Fallback"}, cache: map[string]cacheEntry{}, flight: map[string]*call{}, imageExtensions: map[string]cachedImageExtension{}, sem: make(chan struct{}, 4), endpoint: mediuxAPIEndpoint, client: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 func (p *provider) configure(m map[string]any) {
 	p.mu.Lock()
@@ -204,260 +202,18 @@ func (p *provider) get(ctx context.Context, typ, id string) (bundle, error) {
 }
 
 func (p *provider) resolveTVDB(ctx context.Context, typ, tvdb string) (string, error) {
-	if tvdb == "" {
+	if tvdb == "" || !numericID(tvdb) || (typ != "movie" && typ != "series") {
 		return "", nil
 	}
-	cfg := p.snapshot()
-	if strings.TrimSpace(cfg.Token) == "" {
-		return "", errors.New("Mediux API token is not configured")
-	}
-	entity, query := "shows", `query($tvdb_id:String!){shows(filter:{tvdb_id:{_eq:$tvdb_id}}){id}}`
+	resource := "shows"
 	if typ == "movie" {
-		entity = "movies"
-		query = `query($tvdb_id:String!){movies(filter:{tvdb_id:{_eq:$tvdb_id}}){id}}`
+		resource = "movies"
 	}
-	body, _ := json.Marshal(map[string]any{"query": query, "variables": map[string]string{"tvdb_id": tvdb}})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+cfg.Token)
-	req.Header.Set("Content-Type", "application/json")
-	select {
-	case p.sem <- struct{}{}:
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-	defer func() { <-p.sem }()
-	res, err := p.client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, (2<<20)+1))
-	if err != nil {
-		return "", err
-	}
-	if len(raw) > 2<<20 {
-		return "", errors.New("Mediux API response exceeds size limit")
-	}
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return "", fmt.Errorf("Mediux API status %d", res.StatusCode)
-	}
-	var out struct {
-		Data map[string][]struct {
-			ID string `json:"id"`
-		} `json:"data"`
-		Errors []json.RawMessage `json:"errors"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return "", err
-	}
-	if len(out.Errors) > 0 {
-		return "", graphqlError(out.Errors, "TVDB "+typ+" lookup", cfg.Token)
-	}
-	if len(out.Data[entity]) == 0 {
-		return "", nil
-	}
-	return out.Data[entity][0].ID, nil
+	return p.restTVDB(ctx, "/"+resource+"/tvdb/"+tvdb, resource)
 }
-
-const showQuery = `query($tmdb_id: ID!){shows_by_id(id:$tmdb_id){id show_sets(limit:-1){id set_title popularity_global user_created{username} show_poster(limit:-1){id modified_on language{display_name}} show_backdrop(limit:-1){id modified_on language{display_name}} season_posters(limit:-1){id modified_on language{display_name} season{season_number}} titlecards(limit:-1){id modified_on language{display_name} episode{episode_number season_id{season_number}}} files(limit:-1){id file_type modified_on language{display_name}}}}}`
-const movieQuery = `query($tmdb_id: ID!){movies_by_id(id:$tmdb_id){id movie_sets(limit:-1){id set_title popularity_global user_created{username} movie_poster(limit:-1){id modified_on language{display_name}} movie_backdrop(limit:-1){id modified_on language{display_name}} files(limit:-1){id file_type modified_on language{display_name}}} posters(limit:-1,filter:{collection_set:{id:{_nnull:true}}}){id modified_on language{display_name} movie{id} collection_set{id popularity_global user_created{username}}} backdrops(limit:-1,filter:{collection_set:{id:{_nnull:true}}}){id modified_on language{display_name} movie{id} collection_set{id popularity_global user_created{username}}}}}`
 
 func (p *provider) fetch(ctx context.Context, typ, id string) (bundle, error) {
-	cfg := p.snapshot()
-	if strings.TrimSpace(cfg.Token) == "" {
-		return bundle{}, errors.New("Mediux API token is not configured")
-	}
-	q := movieQuery
-	if typ == "series" {
-		q = showQuery
-	}
-	body, _ := json.Marshal(map[string]any{"query": q, "variables": map[string]string{"tmdb_id": id}})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(body))
-	if err != nil {
-		return bundle{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+cfg.Token)
-	req.Header.Set("Content-Type", "application/json")
-	select {
-	case p.sem <- struct{}{}:
-	case <-ctx.Done():
-		return bundle{}, ctx.Err()
-	}
-	defer func() { <-p.sem }()
-	res, err := p.client.Do(req)
-	if err != nil {
-		return bundle{}, err
-	}
-	defer res.Body.Close()
-	const maxResponse = 2 << 20
-	raw, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
-	if err != nil {
-		return bundle{}, err
-	}
-	if len(raw) > maxResponse {
-		return bundle{}, errors.New("Mediux API response exceeds size limit")
-	}
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return bundle{}, fmt.Errorf("Mediux API status %d", res.StatusCode)
-	}
-	var g struct {
-		Data   json.RawMessage   `json:"data"`
-		Errors []json.RawMessage `json:"errors"`
-	}
-	if err = json.Unmarshal(raw, &g); err != nil {
-		return bundle{}, err
-	}
-	if len(g.Errors) > 0 {
-		return bundle{}, graphqlError(g.Errors, typ+" artwork", cfg.Token)
-	}
-	return parseBundle(g.Data, typ, id)
-}
-func parseBundle(raw json.RawMessage, typ, expectedID string) (bundle, error) {
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &root); err != nil {
-		return bundle{}, err
-	}
-	key := "movies_by_id"
-	setsKey := "movie_sets"
-	if typ == "series" {
-		key = "shows_by_id"
-		setsKey = "show_sets"
-	}
-	if string(root[key]) == "null" {
-		return bundle{}, nil
-	}
-	var item map[string]json.RawMessage
-	if err := json.Unmarshal(root[key], &item); err != nil {
-		return bundle{}, err
-	}
-	var identity struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(root[key], &identity); err != nil {
-		return bundle{}, err
-	}
-	if identity.ID != "" && identity.ID != expectedID {
-		return bundle{}, errors.New("Mediux identity mismatch")
-	}
-	var rows []struct {
-		ID         string     `json:"id"`
-		Title      string     `json:"set_title"`
-		GlobalRank mediuxRank `json:"popularity_global"`
-		User       struct {
-			Username string `json:"username"`
-		} `json:"user_created"`
-		MoviePoster []struct {
-			ID       string `json:"id"`
-			Modified string `json:"modified_on"`
-			Language struct {
-				DisplayName string `json:"display_name"`
-			} `json:"language"`
-		} `json:"movie_poster"`
-		MovieBackdrop []struct {
-			ID       string `json:"id"`
-			Modified string `json:"modified_on"`
-			Language struct {
-				DisplayName string `json:"display_name"`
-			} `json:"language"`
-		} `json:"movie_backdrop"`
-		ShowPoster []struct {
-			ID       string `json:"id"`
-			Modified string `json:"modified_on"`
-			Language struct {
-				DisplayName string `json:"display_name"`
-			} `json:"language"`
-		} `json:"show_poster"`
-		ShowBackdrop []struct {
-			ID       string `json:"id"`
-			Modified string `json:"modified_on"`
-			Language struct {
-				DisplayName string `json:"display_name"`
-			} `json:"language"`
-		} `json:"show_backdrop"`
-		SeasonPosters []struct {
-			ID       string `json:"id"`
-			Modified string `json:"modified_on"`
-			Language struct {
-				DisplayName string `json:"display_name"`
-			} `json:"language"`
-			Season *struct {
-				Number int `json:"season_number"`
-			} `json:"season"`
-		} `json:"season_posters"`
-		Titlecards []struct {
-			ID       string `json:"id"`
-			Modified string `json:"modified_on"`
-			Language struct {
-				DisplayName string `json:"display_name"`
-			} `json:"language"`
-			Episode struct {
-				Number int `json:"episode_number"`
-				Season *struct {
-					Number int `json:"season_number"`
-				} `json:"season_id"`
-			} `json:"episode"`
-		} `json:"titlecards"`
-		Files []struct {
-			ID       string `json:"id"`
-			Type     string `json:"file_type"`
-			Modified string `json:"modified_on"`
-			Language struct {
-				DisplayName string `json:"display_name"`
-			} `json:"language"`
-		} `json:"files"`
-	}
-	if err := json.Unmarshal(item[setsKey], &rows); err != nil {
-		return bundle{}, err
-	}
-	b := bundle{}
-	for _, r := range rows {
-		s := set{ID: r.ID, Creator: r.User.Username, Title: r.Title, GlobalRank: r.GlobalRank}
-		add := func(id, modified, language, k string, season, episode int) {
-			if id != "" {
-				at, _ := time.Parse(time.RFC3339Nano, modified)
-				s.Art = append(s.Art, artwork{ID: id, Creator: r.User.Username, Kind: k, SetID: r.ID, Season: season, Episode: episode, GlobalRank: r.GlobalRank, Modified: at, Language: normalizeLanguage(language)})
-			}
-		}
-		for _, a := range r.MoviePoster {
-			add(a.ID, a.Modified, a.Language.DisplayName, "poster", 0, 0)
-		}
-		for _, a := range r.MovieBackdrop {
-			add(a.ID, a.Modified, a.Language.DisplayName, "backdrop", 0, 0)
-		}
-		for _, a := range r.ShowPoster {
-			add(a.ID, a.Modified, a.Language.DisplayName, "poster", 0, 0)
-		}
-		for _, a := range r.ShowBackdrop {
-			add(a.ID, a.Modified, a.Language.DisplayName, "backdrop", 0, 0)
-		}
-		for _, a := range r.SeasonPosters {
-			if a.Season != nil {
-				add(a.ID, a.Modified, a.Language.DisplayName, "season", a.Season.Number, 0)
-			}
-		}
-		for _, a := range r.Titlecards {
-			if a.Episode.Season != nil {
-				add(a.ID, a.Modified, a.Language.DisplayName, "still", a.Episode.Season.Number, a.Episode.Number)
-			}
-		}
-		for _, a := range r.Files {
-			if a.Type == "logo" {
-				add(a.ID, a.Modified, a.Language.DisplayName, "logo", 0, 0)
-			}
-		}
-		b.Sets = append(b.Sets, s)
-	}
-	if typ == "movie" {
-		collections, err := movieCollectionSets(item, expectedID)
-		if err != nil {
-			return bundle{}, err
-		}
-		b.Sets = append(b.Sets, collections...)
-	}
-	return b, nil
+	return p.fetchREST(ctx, typ, id)
 }
 
 func (p *provider) selectArt(b bundle, cfg settings, kind string, season, episode int, all bool) []artwork {
@@ -624,10 +380,17 @@ func canonical(a artwork, quality string) string {
 	if quality == "original" || a.Kind == "logo" {
 		q = "original"
 	}
-	return "mediux://" + a.ID + "?v=" + v + "&quality=" + q
+	reference := "mediux://" + a.ID + "?v=" + v + "&quality=" + q
+	if validImageExtension(a.Extension) {
+		reference += "&ext=" + a.Extension
+	}
+	return reference
 }
 func normalizeLanguage(name string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
+	if n == "xx" || n == "textless" {
+		return ""
+	}
 	if len(n) == 2 {
 		return n
 	}
@@ -650,19 +413,15 @@ func resolve(path, variant string) string {
 	if !assetID.MatchString(id) {
 		return ""
 	}
-	q := u.Query().Get("quality")
-	if q != "original" {
-		q = "jpg"
-	}
 	_ = variant // quality binds canonical source; unknown variants use same safe URL.
-	values := url.Values{}
-	if q != "original" {
-		values.Set("key", q)
+	extension := u.Query().Get("ext")
+	if extension != "" && !validImageExtension(extension) {
+		return ""
 	}
-	if v := u.Query().Get("v"); v != "" && regexp.MustCompile(`^[0-9]{1,14}$`).MatchString(v) {
-		values.Set("v", v)
+	if u.Query().Get("quality") == "original" && extension != "" {
+		return "https://img.mediux.io/assets/original/" + id + "." + extension
 	}
-	return imageHost + id + "?" + values.Encode()
+	return "https://img.mediux.io/assets/jpg/" + id + ".jpg"
 }
 
 //go:embed manifest.json
@@ -716,9 +475,6 @@ func (s *server) Configure(_ context.Context, r *pluginv1.ConfigureRequest) (*pl
 		if v, exists := preferences[key]; exists {
 			values[key] = v
 		}
-	}
-	if token, ok := values["api_token"].(string); !ok || strings.TrimSpace(token) == "" {
-		return nil, errors.New("api_token is required")
 	}
 	if v, ok := values["image_selection"].(string); ok && v != "BestOnly" && v != "All" {
 		return nil, errors.New("image_selection must be BestOnly or All")
@@ -980,15 +736,103 @@ func (s *server) GetEpisodes(ctx context.Context, r *pluginv1.GetEpisodesRequest
 	sort.Slice(o.Episodes, func(i, j int) bool { return o.Episodes[i].EpisodeNumber < o.Episodes[j].EpisodeNumber })
 	return o, nil
 }
-func (s *server) ResolveImageURL(_ context.Context, r *pluginv1.ResolveImageURLRequest) (*pluginv1.ResolveImageURLResponse, error) {
-	return &pluginv1.ResolveImageURLResponse{Url: resolve(r.GetPath(), r.GetVariant())}, nil
+func (s *server) ResolveImageURL(ctx context.Context, r *pluginv1.ResolveImageURLRequest) (*pluginv1.ResolveImageURLResponse, error) {
+	resolved, err := s.resolveImage(ctx, r.GetPath(), r.GetVariant())
+	return &pluginv1.ResolveImageURLResponse{Url: resolved}, err
 }
-func (s *server) ResolveImageURLs(_ context.Context, r *pluginv1.ResolveImageURLsRequest) (*pluginv1.ResolveImageURLsResponse, error) {
-	o := map[string]string{}
-	for _, p := range r.GetPaths() {
-		o[p] = resolve(p, r.GetVariant())
+func (s *server) ResolveImageURLs(ctx context.Context, r *pluginv1.ResolveImageURLsRequest) (*pluginv1.ResolveImageURLsResponse, error) {
+	paths := r.GetPaths()
+	if len(paths) > 256 {
+		return nil, errors.New("too many image URLs")
 	}
-	return &pluginv1.ResolveImageURLsResponse{Urls: o}, nil
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	keyFor := func(reference string) string {
+		u, err := url.Parse(reference)
+		if err != nil || u.Scheme != "mediux" {
+			return reference
+		}
+		id := u.Host
+		if id == "" {
+			id = strings.TrimPrefix(u.Path, "/")
+		}
+		q := u.Query()
+		if q.Get("quality") == "original" && q.Get("ext") == "" && assetID.MatchString(id) {
+			return "legacy-original:" + strings.ToLower(id)
+		}
+		return reference
+	}
+	type job struct{ key, reference string }
+	jobsByKey := make(map[string]job, len(paths))
+	for _, reference := range paths {
+		key := keyFor(reference)
+		if _, found := jobsByKey[key]; !found {
+			jobsByKey[key] = job{key: key, reference: reference}
+		}
+	}
+	jobs := make([]job, 0, len(jobsByKey))
+	for _, job := range jobsByKey {
+		jobs = append(jobs, job)
+	}
+	results := make([]string, len(jobs))
+	work := make(chan int)
+	errCh := make(chan error, 1)
+	var group sync.WaitGroup
+	workers := 4
+	if len(jobs) < workers {
+		workers = len(jobs)
+	}
+	for worker := 0; worker < workers; worker++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for index := range work {
+				resolved, err := s.resolveImage(ctx, jobs[index].reference, r.GetVariant())
+				if err != nil {
+					select {
+					case errCh <- err:
+						cancel()
+					default:
+					}
+					return
+				}
+				results[index] = resolved
+			}
+		}()
+	}
+	for index := range jobs {
+		select {
+		case work <- index:
+		case <-ctx.Done():
+			close(work)
+			group.Wait()
+			select {
+			case err := <-errCh:
+				return nil, err
+			default:
+				return nil, ctx.Err()
+			}
+		}
+	}
+	close(work)
+	group.Wait()
+	select {
+	case err := <-errCh:
+		return nil, err
+	default:
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	resolvedByKey := make(map[string]string, len(jobs))
+	for index, job := range jobs {
+		resolvedByKey[job.key] = results[index]
+	}
+	out := make(map[string]string, len(paths))
+	for _, reference := range paths {
+		out[reference] = resolvedByKey[keyFor(reference)]
+	}
+	return &pluginv1.ResolveImageURLsResponse{Urls: out}, nil
 }
 func main() {
 	m, e := manifest.Load(manifestJSON)

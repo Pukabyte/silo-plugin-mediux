@@ -6,155 +6,154 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
-
-	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
-	"google.golang.org/protobuf/types/known/structpb"
+	"time"
 )
 
-func coverRequest(role, query string) *pluginv1.HandleHTTPRequest {
-	q, _ := structpb.NewStruct(map[string]any{"q": query})
-	return &pluginv1.HandleHTTPRequest{Method: "GET", Path: "/collection-artwork", Query: q, Headers: map[string]string{"X-Silo-User-Role": role}}
+const restPosterID = "11111111-1111-4111-8111-111111111111"
+const restMoviePosterID = "22222222-2222-4222-8222-222222222222"
+
+func resetCollectionDirectory() {
+	collectionDirectory.Lock()
+	defer collectionDirectory.Unlock()
+	collectionDirectory.endpoint = ""
+	collectionDirectory.rows = nil
+	collectionDirectory.until = time.Time{}
 }
 
-func coverSelectorRequest(role string, selectors map[string]any) *pluginv1.HandleHTTPRequest {
-	q, _ := structpb.NewStruct(selectors)
-	return &pluginv1.HandleHTTPRequest{Method: "GET", Path: "/collection-artwork", Query: q, Headers: map[string]string{"X-Silo-User-Role": role}}
-}
-
-func TestCollectionCoversRemoteReferences(t *testing.T) {
+func TestCollectionRESTFiltersAndSelectedSet(t *testing.T) {
+	resetCollectionDirectory()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer secret-token" {
-			t.Error("missing saved credential")
+		if r.Header.Get("Authorization") != "" {
+			t.Fatal("public request sent token")
 		}
-		var body struct {
-			Variables map[string]string `json:"variables"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatal(err)
-		}
-		if body.Variables["query"] != "Spider-Man" {
-			t.Errorf("wrong query: %+v", body.Variables)
-		}
-		fmt.Fprint(w, `{"data":{"collections":[{"id":"125574","collection_name":"The Amazing Spider-Man Collection","collection_sets":[{"id":"2495","set_title":"Matching collection","popularity_global":10,"user_created":{"username":"Creator"},"collection_poster":[{"id":"afea59e5-d5a5-4eae-afd2-3d9441e7d407","modified_on":"2024-01-14T04:52:57.000Z","width":1000,"height":1500,"movie":null},{"id":"bad-id"},{"id":"f63700a9-306b-4c0d-b4f5-5cbfb64c590c","movie":{"id":"1930"}}],"collection_backdrop":[{"id":"f63700a9-306b-4c0d-b4f5-5cbfb64c590c","modified_on":"2024-01-28T08:07:11.000Z","movie":null}]}]}]}}`)
-	}))
-	defer upstream.Close()
-	p := newProvider()
-	p.endpoint = upstream.URL
-	p.configure(map[string]any{"api_token": "secret-token"})
-	s := &server{p: p}
-	response, err := s.Handle(context.Background(), coverRequest("admin", " Spider-Man "))
-	if err != nil || response.GetStatusCode() != 200 {
-		t.Fatalf("status=%v err=%v", response, err)
-	}
-	var result struct {
-		Items []struct {
-			ID, Kind, URL, Path, Creator, Title string
-			SetTitle                            string `json:"set_title"`
-			CollectionID                        string `json:"collection_id"`
-			Width, Height                       int
-		}
-		HasMore bool `json:"has_more"`
-	}
-	if err := json.Unmarshal(response.Body, &result); err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Items) != 2 {
-		t.Fatalf("only actual collection covers expected: %s", response.Body)
-	}
-	poster := result.Items[0]
-	if poster.Kind != "poster" || poster.Path != "" || poster.URL != "https://images.mediux.io/assets/afea59e5-d5a5-4eae-afd2-3d9441e7d407?key=jpg&v=20240114045257" {
-		t.Fatalf("unstable remote reference: %+v", poster)
-	}
-	if poster.Creator != "Creator" || poster.Width != 1000 || poster.Height != 1500 {
-		t.Fatalf("missing preview metadata: %+v", poster)
-	}
-	if poster.SetTitle != "Matching collection" || poster.CollectionID != "125574" {
-		t.Fatalf("missing set grouping metadata: %+v", poster)
-	}
-	if strings.Contains(string(response.Body), "secret-token") {
-		t.Fatal("credential exposed")
-	}
-}
-
-func TestCollectionCoverSelectorsAndMemberAssets(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Query     string            `json:"query"`
-			Variables map[string]string `json:"variables"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatal(err)
-		}
-		switch {
-		case body.Variables["id"] == "777" && strings.Contains(body.Query, "movies_by_id"):
-			fmt.Fprint(w, `{"data":{"movies_by_id":{"collection_id":{"id":"42","collection_name":"Collection","posters":[{"id":"afea59e5-d5a5-4eae-afd2-3d9441e7d407","modified_on":"2024-01-14T04:52:57Z","collection_set":{"id":"25","set_title":"Good","popularity_global":2,"user_created":{"username":"Creator"}}},{"id":"f63700a9-306b-4c0d-b4f5-5cbfb64c590c","movie":{"id":"777"},"collection_set":{"id":"25","set_title":"Good","user_created":{"username":"Creator"}}}]}}}}`)
-		case body.Variables["id"] == "25" && strings.Contains(body.Query, "collection_sets_by_id"):
-			fmt.Fprint(w, `{"data":{"collection_sets_by_id":{"id":"25","set_title":"Good","popularity_global":2,"user_created":{"username":"Creator"},"collection_id":{"id":"42","collection_name":"Collection"},"collection_poster":[{"id":"afea59e5-d5a5-4eae-afd2-3d9441e7d407"}],"collection_backdrop":[]}}}`)
+		switch r.URL.Path {
+		case "/collections/10":
+			_, _ = w.Write([]byte(`{"data":{"id":10,"title":"Collection"}}`))
+		case "/collections/10/sets":
+			_, _ = w.Write([]byte(`{"data":[{"id":7,"title":"Good","creator":{"username":"Wanted"}},{"id":8,"title":"Excluded","creator":{"username":"Bad"}}]}`))
+		case "/collections/10/assets":
+			_, _ = w.Write([]byte(`{"data":{"posters":[{"id":"` + restPosterID + `","extension":"png","width":2000,"height":3000,"set":{"kind":"collectionSet","id":7},"creator":{"username":"Wanted"}},{"id":"` + restMoviePosterID + `","extension":"jpg","set":{"kind":"collectionSet","id":8},"creator":{"username":"Bad"}},{"id":"33333333-3333-4333-8333-333333333333","extension":"jpg","set":{"kind":"movieSet","id":7},"creator":{"username":"Wanted"}}],"backdrops":[]}}`))
+		case "/collection-set/7":
+			_, _ = w.Write([]byte(`{"data":{"id":7,"collection":{"id":10}}}`))
 		default:
-			t.Fatalf("unexpected request: %+v", body)
+			t.Fatalf("unexpected %s", r.URL.Path)
 		}
 	}))
 	defer upstream.Close()
 	p := newProvider()
-	p.endpoint = upstream.URL
-	p.configure(map[string]any{"api_token": "token"})
-	s := &server{p: p}
-	member, err := s.Handle(context.Background(), coverSelectorRequest("admin", map[string]any{"movie": "777"}))
-	if err != nil || member.GetStatusCode() != 200 || strings.Contains(string(member.Body), "f63700a9") || !strings.Contains(string(member.Body), `"collection_id":"42"`) {
-		t.Fatalf("member result=%s err=%v", member.Body, err)
+	p.endpoint, p.client = upstream.URL, upstream.Client()
+	p.configure(map[string]any{"excluded_creators": "bad", "quality": "original"})
+	all, err := p.collectionTMDBCovers(context.Background(), "10")
+	if err != nil || len(all.Items) != 1 || all.Items[0].ID != restPosterID || all.Items[0].SetID != "7" || all.Items[0].URL != "https://img.mediux.io/assets/original/"+restPosterID+".png" || all.Items[0].Width != 2000 || all.Items[0].Height != 3000 {
+		t.Fatalf("covers=%+v err=%v", all, err)
 	}
-	byURL, err := s.Handle(context.Background(), coverSelectorRequest("admin", map[string]any{"set": "https://mediux.pro/sets/25"}))
-	if err != nil || byURL.GetStatusCode() != 200 || !strings.Contains(string(byURL.Body), `"set_id":"25"`) {
-		t.Fatalf("set URL result=%s err=%v", byURL.Body, err)
-	}
-	for _, value := range []map[string]any{{"set": "http://mediux.pro/sets/25"}, {"set": "https://mediux.pro/sets/25?x=1"}, {"set": "https://mediux.pro/sets/not-a-number"}, {"q": "Action", "tmdb": "1"}, {"tmdb": "0"}} {
-		response, err := s.Handle(context.Background(), coverSelectorRequest("admin", value))
-		if err != nil || response.GetStatusCode() != 400 {
-			t.Fatalf("selector=%v status=%v err=%v", value, response, err)
-		}
+	one, err := p.collectionSetCovers(context.Background(), "7")
+	if err != nil || len(one.Items) != 1 || one.Items[0].SetID != "7" {
+		t.Fatalf("selected=%+v err=%v", one, err)
 	}
 }
 
-func TestCollectionCoverAccessAndFailures(t *testing.T) {
-	calls := 0
+func TestCollectionRESTDirectoryIncompleteFails(t *testing.T) {
+	resetCollectionDirectory()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		fmt.Fprint(w, `{"errors":[{"message":"upstream secret-token"}]}`)
+		switch r.URL.Path {
+		case "/collections":
+			_, _ = w.Write([]byte(`{"data":[{"path":"/collections/chunks/0"},{"path":"/collections/chunks/1"}]}`))
+		case "/collections/chunks/0":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		default:
+			http.Error(w, "no", 500)
+		}
 	}))
 	defer upstream.Close()
 	p := newProvider()
-	p.endpoint = upstream.URL
-	p.configure(map[string]any{"api_token": "secret-token"})
-	s := &server{p: p}
-	for _, tc := range []struct {
-		role, query string
-		status      int
-	}{{"user", "Action", 403}, {"admin", "a", 400}, {"admin", strings.Repeat("x", 101), 400}, {"admin", "Action", 502}} {
-		response, err := s.Handle(context.Background(), coverRequest(tc.role, tc.query))
-		if err != nil || int(response.GetStatusCode()) != tc.status {
-			t.Fatalf("role=%s query=%q response=%v err=%v", tc.role, tc.query, response, err)
-		}
-		if strings.Contains(string(response.Body), "secret-token") {
-			t.Fatal("upstream credential exposed")
-		}
-	}
-	if calls != 1 {
-		t.Fatalf("invalid requests reached upstream: %d", calls)
+	p.endpoint, p.client = upstream.URL, upstream.Client()
+	if _, err := p.collectionCovers(context.Background(), "star"); err == nil {
+		t.Fatal("accepted incomplete directory")
 	}
 }
 
-func TestCollectionCoverRankingAndEmpty(t *testing.T) {
-	for _, responseBody := range []string{`{"data":{"collections":[]}}`, `{"data":{"collections":[{"id":"1","collection_name":"Action","collection_sets":[{"id":"1","user_created":{"username":"Excluded"},"collection_poster":[{"id":"afea59e5-d5a5-4eae-afd2-3d9441e7d407"}]},{"id":"2","user_created":{"username":"Other"},"collection_poster":[{"id":"f63700a9-306b-4c0d-b4f5-5cbfb64c590c"}]}]}]}}`} {
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, responseBody) }))
-		p := newProvider()
-		p.endpoint = upstream.URL
-		p.configure(map[string]any{"api_token": "token", "excluded_creators": "excluded", "only_priority_creators": true, "priority_creators": "Wanted"})
-		response, err := (&server{p: p}).Handle(context.Background(), coverRequest("admin", "Action"))
-		upstream.Close()
-		if err != nil || response.GetStatusCode() != 200 || !strings.Contains(string(response.Body), `"items":[]`) {
-			t.Fatalf("unexpected fallback or excluded cover: %v %v", response, err)
+func TestCollectionRESTPrioritizesConfiguredCreators(t *testing.T) {
+	sets := []restSet{{ID: "7", Title: "First", Creator: restCreator{Username: "first"}}, {ID: "8", Title: "Second", Creator: restCreator{Username: "second"}}}
+	assets := restAssets{Posters: []restAsset{
+		{ID: restPosterID, Set: restAssetSet{Kind: "collectionSet", ID: "7"}, Creator: restCreator{Username: "first"}},
+		{ID: restMoviePosterID, Set: restAssetSet{Kind: "collectionSet", ID: "8"}, Creator: restCreator{Username: "second"}},
+	}}
+	result := collectionRESTResults(sets, assets, "10", "Collection", settings{Priority: "second,first"})
+	if len(result.Items) != 2 || result.Items[0].Creator != "second" || result.Items[1].Creator != "first" {
+		t.Fatalf("priority order = %+v", result.Items)
+	}
+}
+
+func TestCollectionRESTMovieUsesCollection(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/movies/55":
+			_, _ = w.Write([]byte(`{"data":{"collection":{"id":10}}}`))
+		case "/collections/10":
+			_, _ = w.Write([]byte(`{"data":{"id":10,"title":"C"}}`))
+		case "/collections/10/sets":
+			_, _ = w.Write([]byte(`{"data":[{"id":7,"title":"S","creator":{"username":"C"}}]}`))
+		case "/collections/10/assets":
+			_, _ = w.Write([]byte(`{"data":{"posters":[{"id":"` + restPosterID + `","set":{"kind":"collectionSet","id":7},"creator":{"username":"C"}}],"backdrops":[]}}`))
+		default:
+			t.Fatalf("unexpected %s", r.URL.Path)
 		}
+	}))
+	defer upstream.Close()
+	p := newProvider()
+	p.endpoint, p.client = upstream.URL, upstream.Client()
+	r, err := p.collectionMovieCovers(context.Background(), "55")
+	if err != nil || len(r.Items) != 1 {
+		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+func TestCollectionCoverResultJSONNoToken(t *testing.T) {
+	raw, _ := json.Marshal(collectionCoverResults{Items: []collectionCover{}})
+	if string(raw) != "{\"items\":[],\"has_more\":false}" {
+		t.Fatal(string(raw))
+	}
+}
+
+func TestSelectedCollectionSetFiltersBeforeResultLimit(t *testing.T) {
+	for _, count := range []int{2, 65} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			assets := restAssets{Posters: []restAsset{}}
+			for i := 0; i < 65+count; i++ {
+				setID := "1"
+				if i >= 65 {
+					setID = "99"
+				}
+				assets.Posters = append(assets.Posters, restAsset{ID: fmt.Sprintf("%08x-1111-4111-8111-%012x", i+1, i+1), Extension: "png", Set: restAssetSet{Kind: "collectionSet", ID: json.Number(setID)}, Creator: restCreator{Username: "creator"}})
+			}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/collection-set/99":
+					_, _ = w.Write([]byte(`{"data":{"id":99,"collection":{"id":10}}}`))
+				case "/collections/10":
+					_, _ = w.Write([]byte(`{"data":{"id":10,"title":"Collection"}}`))
+				case "/collections/10/sets":
+					_, _ = w.Write([]byte(`{"data":[{"id":1,"creator":{"username":"creator"}},{"id":99,"creator":{"username":"creator"}}]}`))
+				case "/collections/10/assets":
+					_ = json.NewEncoder(w).Encode(map[string]any{"data": assets})
+				default:
+					w.WriteHeader(404)
+				}
+			}))
+			defer upstream.Close()
+			p := newProvider()
+			p.endpoint = upstream.URL
+			got, err := p.collectionSetCovers(context.Background(), "99")
+			if err != nil || len(got.Items) != min(count, 60) || got.HasMore != (count > 60) {
+				t.Fatalf("selection=%+v error=%v", got, err)
+			}
+			for _, item := range got.Items {
+				if item.SetID != "99" {
+					t.Fatal("other set leaked into selection")
+				}
+			}
+		})
 	}
 }

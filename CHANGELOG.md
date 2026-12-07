@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.22
+
+- Migrate public artwork, sets, TVDB lookup, collections and creator search to Mediux’s anonymous REST API.
+- Resolve artwork through the new image host, preserving original extensions and existing Mediux references.
+- Remove the API-token requirement; retain saved legacy tokens privately without sending them.
+- Keep creator search available when Mediux publishes a directory manifest with a missing bucket, marking results as partial and retrying sooner.
+
 ## 0.1.21
 
 - Name the plugin menu entry and page Mediux Artwork Manager.
