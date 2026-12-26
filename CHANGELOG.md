@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.24
+
+- Update the Go toolchain and HTTP dependencies for the public release. Includes the episode title-card fallback from 0.1.23.
+
 ## 0.1.23
 
 - Fill missing episode title cards from other Mediux sets when Missing artwork is set to Fallback, including in Silo’s native episode picker.
