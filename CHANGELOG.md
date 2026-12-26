@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.23
+
+- Fill missing episode title cards from other Mediux sets when Missing artwork is set to Fallback, including in Silo’s native episode picker.
+
 ## 0.1.22
 
 - Migrate public artwork, sets, TVDB lookup, collections and creator search to Mediux’s anonymous REST API.

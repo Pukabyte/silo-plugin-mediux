@@ -716,9 +716,11 @@ func (s *server) GetEpisodes(ctx context.Context, r *pluginv1.GetEpisodesRequest
 	}
 	sn := int(r.GetSeasonNumber())
 	o := &pluginv1.GetEpisodesResponse{}
-	b = s.preferredBundle("series", id, b)
 	cfg := s.p.snapshot()
 	selection := s.p.artworkSet(b, cfg, "still", r.GetLanguage())
+	if preferred := s.preferredSet("series", id); preferred != "" {
+		selection = setSelection{ID: preferred, Strict: cfg.MissingArtwork == "KeepExisting"}
+	}
 	seen := map[int]bool{}
 	for _, set := range b.Sets {
 		for _, a := range set.Art {
@@ -728,7 +730,6 @@ func (s *server) GetEpisodes(ctx context.Context, r *pluginv1.GetEpisodesRequest
 				if len(choices) == 0 {
 					continue
 				}
-				seen[a.Episode] = true
 				o.Episodes = append(o.Episodes, &pluginv1.EpisodeRecord{SeasonNumber: int32(sn), EpisodeNumber: int32(a.Episode), StillPath: canonical(choices[0], cfg.Quality)})
 			}
 		}

@@ -70,7 +70,7 @@ func TestSavedShowSetControlsSeasonsAndEpisodes(t *testing.T) {
 	s := testSettingsServer(t, nil)
 	s.p.configure(map[string]any{"api_token": "safe", "cache_hours": 24})
 	b := bundle{Sets: []set{
-		{ID: "1", Art: []artwork{{ID: "295df690-c7c9-42f5-8496-0d2088c521f1", SetID: "1", Kind: "season", Season: 1}, {ID: "ec1c004a-ed29-4406-9d69-c8cfe277e0cc", SetID: "1", Kind: "still", Season: 1, Episode: 1}}},
+		{ID: "1", Art: []artwork{{ID: "295df690-c7c9-42f5-8496-0d2088c521f1", SetID: "1", Kind: "season", Season: 1}, {ID: "ec1c004a-ed29-4406-9d69-c8cfe277e0cc", SetID: "1", Kind: "still", Season: 1, Episode: 1}, {ID: "titlecard-gap", SetID: "1", Kind: "still", Season: 1, Episode: 2}}},
 		{ID: "2", Art: []artwork{{ID: "1c3ba710-ec6e-4aaf-8c4c-57923070d2e9", SetID: "2", Kind: "season", Season: 1}, {ID: "01dd338d-230c-44de-82db-770c69b97609", SetID: "2", Kind: "still", Season: 1, Episode: 1}}},
 	}}
 	s.p.cache[fmt.Sprintf("%d:series:1399", s.p.generation)] = cacheEntry{b: b, until: time.Now().Add(time.Hour)}
@@ -80,9 +80,16 @@ func TestSavedShowSetControlsSeasonsAndEpisodes(t *testing.T) {
 		t.Fatalf("season ignored binding: %#v %v", seasons, err)
 	}
 	episodes, err := s.GetEpisodes(context.Background(), &pluginv1.GetEpisodesRequest{SeriesProviderId: "series:1399", SeasonNumber: 1})
-	if err != nil || len(episodes.Episodes) != 1 || !strings.Contains(episodes.Episodes[0].StillPath, "01dd338d") {
+	if err != nil || len(episodes.Episodes) != 2 || !strings.Contains(episodes.Episodes[0].StillPath, "01dd338d") || !strings.Contains(episodes.Episodes[1].StillPath, "titlecard-gap") {
 		t.Fatalf("episode ignored binding: %#v %v", episodes, err)
 	}
+	s.p.configure(map[string]any{"api_token": "safe", "cache_hours": 24, "missing_artwork": "KeepExisting"})
+	s.p.cache[fmt.Sprintf("%d:series:1399", s.p.generation)] = cacheEntry{b: b, until: time.Now().Add(time.Hour)}
+	strict, err := s.GetEpisodes(context.Background(), &pluginv1.GetEpisodesRequest{SeriesProviderId: "series:1399", SeasonNumber: 1})
+	if err != nil || len(strict.GetEpisodes()) != 1 || strict.Episodes[0].EpisodeNumber != 1 {
+		t.Fatalf("KeepExisting filled a preferred-set gap: %#v %v", strict, err)
+	}
+
 	s.setBindings["series:1399"] = "999"
 	seasons, err = s.GetSeasons(context.Background(), &pluginv1.GetSeasonsRequest{SeriesProviderId: "series:1399"})
 	if err != nil || len(seasons.Seasons) != 0 {
