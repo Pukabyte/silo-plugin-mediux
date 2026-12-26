@@ -3,7 +3,7 @@
     {
       "manifest": {
         "plugin_id": "community.mediux",
-        "version": "0.1.22",
+        "version": "0.1.24",
         "silo_api_version": "v1",
         "presentation": {
           "display_name": "Mediux Artwork",
@@ -253,19 +253,19 @@
         ]
       },
       "repo_url": "https://github.com/Pukabyte/silo-plugin-mediux",
-      "checksums_url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.22/checksums.txt",
+      "checksums_url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.24/checksums.txt",
       "binaries": {
         "linux/amd64": {
-          "url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.22/plugin-linux-amd64",
-          "checksum": "f335d5c5d21ba23d35fe009d90552c66959954b556b280acbef4e5a8b79480f7"
+          "url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.24/plugin-linux-amd64",
+          "checksum": "86ce27a30deee0fb653ce42c8f7000a689b861bf71973ec54872d859fb229563"
         },
         "linux/arm64": {
-          "url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.22/plugin-linux-arm64",
-          "checksum": "d418918067584de7c96f99db2881edf1356472a2d02c3b103d41fef0af01f306"
+          "url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.24/plugin-linux-arm64",
+          "checksum": "fc443850dbda274b0dc182a4664cdea43a5bcdc0d3ac5b7496483060eeee731b"
         },
         "darwin/arm64": {
-          "url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.22/plugin-darwin-arm64",
-          "checksum": "3edcd5b478bb30cbe707013802846afd5b082aa25252c98911b456255a9a31b0"
+          "url": "https://github.com/Pukabyte/silo-plugin-mediux/releases/download/v0.1.24/plugin-darwin-arm64",
+          "checksum": "991a8dbbc64cf31237e26e18676d90424320fe1aa4a5f4bb709dc0251d801490"
         }
       }
     }
